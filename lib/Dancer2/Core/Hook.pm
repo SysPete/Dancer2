@@ -37,25 +37,28 @@ has code => (
                 # Same text croak would give. The record lets
                 # on_hook_exception and on_route_exception get the original
                 # object back, and a nested hook's original passes through.
-                my $message = Carp::shortmess("Hook error: $raw");
-                _record_exception( $message, _resolve_exception($raw) );
-                die $message;
+                my $text = "Hook error: $raw";
+                _record_exception( $text, _resolve_exception($raw) );
+                die Carp::shortmess($text);
             }
             return $res;
         };
     },
 );
 
-# The last message this class built from a thrown value, and that value.
-# Dying with a string is the only way to hand the message up the stack, so
-# the caller that catches it asks for the original by message. A hook
-# failure caught outside any request keeps its record until the next
-# cleanup or lookup.
-my ( $recorded_message, $recorded_original );
+# The text of the last message this class built from a thrown value, and
+# that value. Dying with a string is the only way to hand the message up the
+# stack, so the caller that catches it asks for the original by message. The
+# text is recorded without the location Carp adds, and a caught message
+# matches if it starts with that text: a $SIG{__DIE__} handler such as
+# Carp::Always or Devel::Confess replaces the location with its own and a
+# stack trace. A hook failure caught outside any request keeps its record
+# until the next cleanup or lookup.
+my ( $recorded_text, $recorded_original );
 
 sub _record_exception {
-    my ( $message, $original ) = @_;
-    ( $recorded_message, $recorded_original ) = ( $message, $original );
+    my ( $text, $original ) = @_;
+    ( $recorded_text, $recorded_original ) = ( $text, $original );
     return;
 }
 
@@ -64,16 +67,16 @@ sub _resolve_exception {
     my ($raw) = @_;
     my $value = $raw;
     $value = $recorded_original
-      if defined $recorded_message
+      if defined $recorded_text
       && !ref $raw
       && defined $raw
-      && $raw eq $recorded_message;
+      && index( $raw, $recorded_text ) == 0;
     _clear_exception();
     return $value;
 }
 
 sub _clear_exception {
-    ( $recorded_message, $recorded_original ) = ();
+    ( $recorded_text, $recorded_original ) = ();
     return;
 }
 

@@ -164,7 +164,7 @@ BEGIN {
 }
 
 # Objects the route app's hooks and routes throw, by name.
-my ( %thrown, $own, $inner, @made, $last_thrown );
+my ( %thrown, $own, $inner, @made, $last_thrown, $saved );
 
 {
     package App::Route;
@@ -195,6 +195,8 @@ my ( %thrown, $own, $inner, @made, $last_thrown );
         die $thrown{engine}
           if $path eq '/engine'
           || $path eq '/caught-own'
+          || $path eq '/caught-own-string'
+          || $path eq '/caught-in-context'
           || $path eq '/direct-wrapper';
         if ( $path eq '/repeated' ) {
             $last_thrown = My::Exception->new( message => 'same' );
@@ -234,6 +236,15 @@ my ( %thrown, $own, $inner, @made, $last_thrown );
     get '/engine'   => sub { template 'index' };
     get '/plugin'   => sub { boom_now() };
     get '/caught-own' => sub { eval { template 'index' }; die $own };
+    get '/caught-own-string' => sub {
+        eval { template 'index' };
+        die "own string error\n";
+    };
+    get '/caught-in-context' => sub {
+        eval { template 'index' };
+        die "context: $@";
+    };
+    get '/rethrow' => sub { die $saved };
     get '/repeated' => sub { eval { template 'index' }; template 'index' };
     get '/direct'   => sub { app->response_internal_error('a plain string') };
     get '/direct-wrapper' => sub {
@@ -246,7 +257,11 @@ my ( %thrown, $own, $inner, @made, $last_thrown );
     get '/halt-hook'  => sub {'route ran'};
     get '/after'    => sub {'route ran'};
     get '/route-error' => sub { die $thrown{route} };
-    get '/unread'   => sub { eval { template 'index' }; 'carried on' };
+    get '/unread'   => sub {
+        eval { template 'index' };
+        $saved = $@;
+        'carried on';
+    };
 }
 
 my $rtest = Plack::Test->create( App::Route->to_app );
@@ -298,6 +313,21 @@ subtest 'a route that caught a hook error and threw its own' => sub {
     $own = My::Exception->new( message => 'own' );
     route_ok( '/caught-own', engine => $obj );
     is_same( $seen{route_current}, $own, 'the route\'s own object' );
+};
+
+# A string the route throws is only the hook's original if it starts with
+# the hook's message; these must not match.
+subtest 'a route that caught a hook error and threw its own string' => sub {
+    route_ok( '/caught-own-string', engine => $obj );
+    is $seen{route_current}, "own string error\n",
+      'the route\'s own string, not the hook\'s object';
+};
+
+subtest 'a route that put a hook error inside its own message' => sub {
+    route_ok( '/caught-in-context', engine => $obj );
+    ok !ref $seen{route_current}, 'not the hook\'s object';
+    like $seen{route_current}, qr/\Acontext: Hook error: /,
+      'the route\'s own string';
 };
 
 subtest 'a repeated identical hook failure gives the latest object' => sub {
@@ -355,6 +385,15 @@ subtest 'an unhandled after hook error leaves nothing for the next request' => s
     is $My::Counted::destroyed, 1, 'the after hook\'s object is freed';
     route_ok( '/route-error', route => $obj );
     is_same( $seen{route_current}, $obj, 'the route\'s own object' );
+
+    # The same message as a string in a later request must not bring
+    # back the earlier request's exception.
+    my $res = route_ok('/after');
+    %seen = ();
+    ( $saved = $res->content ) =~ s/\AInternal Server Error\n\n//;
+    like $saved, qr/\AException caught in /, 'the after hook\'s message';
+    route_ok('/rethrow');
+    is $seen{route_current}, $saved, 'the next request gets the string';
 };
 
 subtest 'an unread hook error is freed by the end of the request' => sub {
@@ -363,6 +402,10 @@ subtest 'an unread hook error is freed by the end of the request' => sub {
     %seen = ();
     is $res->content, 'carried on', 'the route carried on';
     is $My::Counted::destroyed, 1, 'the object is freed';
+
+    like $saved, qr/\AHook error: /, 'the route kept the hook\'s message';
+    route_ok('/rethrow');
+    is $seen{route_current}, $saved, 'the next request gets the string';
 };
 
 subtest 'exception hooks with signatures keep working' => sub {

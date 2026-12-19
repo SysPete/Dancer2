@@ -1396,11 +1396,10 @@ sub compile_hooks {
                     return if $is_halted;
                     # Default behavior if nothing else defined
                     $app->log('error', "Exception caught in '$position' filter: $err");
-                    my $message = Carp::shortmess(
-                        "Exception caught in '$position' filter: $err");
-                    Dancer2::Core::Hook::_record_exception( $message,
+                    my $text = "Exception caught in '$position' filter: $err";
+                    Dancer2::Core::Hook::_record_exception( $text,
                         $exception );
-                    die $message;
+                    die Carp::shortmess($text);
                 };
             };
 
