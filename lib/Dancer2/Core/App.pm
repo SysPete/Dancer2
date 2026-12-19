@@ -179,7 +179,10 @@ has _compiled_hooks => (
     init_arg => undef,
 );
 
-# The exception on_hook_exception is being run for; undef at any other time.
+# The exception on_hook_exception or on_route_exception is being run for;
+# undef at any other time. A package variable only so that it can be set
+# with local, which restores it however a hook call ends, including the
+# last that halt leaves by. Not for use outside this file.
 our $CURRENT_EXCEPTION;
 
 sub current_exception { $CURRENT_EXCEPTION }
@@ -1362,14 +1365,16 @@ sub compile_hooks {
                 or do {
                     my $raw = $@;
                     my $err = $raw || "Zombie Error";
-                    my $exception = Dancer2::Core::Hook::_resolve_exception($raw);
+                    my $exception =
+                      Dancer2::Core::Hook::_resolve_exception($raw);
                     my $is_hook_exception = $position eq 'core.app.hook_exception';
                     # Don't execute the hook_exception hook if the exception
                     # has been generated from a hook exception handler itself,
                     # thus preventing potentially recursive code.
                     unless ($is_hook_exception) {
                         local $CURRENT_EXCEPTION = $exception;
-                        $app->execute_hook( 'core.app.hook_exception', $app, $err, $position );
+                        $app->execute_hook( 'core.app.hook_exception',
+                            $app, $err, $position );
                     }
                     my $is_halted = $app->response->is_halted; # Capture before cleanup
                     # We can't cleanup if we're in the hook for a hook
@@ -1391,8 +1396,10 @@ sub compile_hooks {
                     return if $is_halted;
                     # Default behavior if nothing else defined
                     $app->log('error', "Exception caught in '$position' filter: $err");
-                    my $message = Carp::shortmess("Exception caught in '$position' filter: $err");
-                    Dancer2::Core::Hook::_record_exception( $message, $exception );
+                    my $message = Carp::shortmess(
+                        "Exception caught in '$position' filter: $err");
+                    Dancer2::Core::Hook::_record_exception( $message,
+                        $exception );
                     die $message;
                 };
             };
@@ -1901,7 +1908,8 @@ sub response_internal_error {
 
     # $_[2] is the raw $@, which may be false where $error is not. Callers
     # that pass only $error (such as an around modifier) get it resolved.
-    my $exception = Dancer2::Core::Hook::_resolve_exception( @_ > 2 ? $_[2] : $error );
+    my $exception =
+      Dancer2::Core::Hook::_resolve_exception( @_ > 2 ? $_[2] : $error );
     {
         local $CURRENT_EXCEPTION = $exception;
         $self->execute_hook( 'core.app.route_exception', $self, $error );
@@ -2125,6 +2133,59 @@ Sugar for getting the ordered list of all registered route regexps by method.
     my $regexps = $app->routes_regexps_for( 'get' );
 
 Returns an ArrayRef with the results.
+
+=method current_exception
+
+Returns the exception being handled while an C<on_hook_exception> or
+C<on_route_exception> hook runs, and C<undef> at any other time.
+
+It is exactly what the failing hook or route died with: the same reference
+for an object, so exception classes can be told apart and read for their
+own attributes. This matters because the C<$error> argument of the hooks is
+not always the original: for an exception thrown in a hook registered with
+C<hook> it is a string beginning C<Hook error:> or C<Exception caught in>.
+C<current_exception> is the original.
+
+For example, an application whose exception class C<MyApp::Throwable>
+carries an HTTP status can answer with that status from both hooks.
+C<halt> sends the response the hook built in place of Dancer2's error
+page:
+
+    use Scalar::Util qw( blessed );
+
+    sub throwable_response {
+        my ( $app, $exception ) = @_;
+        return
+          unless blessed $exception
+          && $exception->isa('MyApp::Throwable');
+
+        $app->response->status( $exception->status );
+        $app->response->content( $exception->message );
+        $app->halt;
+    }
+
+    hook on_route_exception => sub {
+        my ( $app, $error ) = @_;
+        throwable_response( $app, $app->current_exception );
+    };
+
+    hook on_hook_exception => sub {
+        my ( $app, $error, $position ) = @_;
+        throwable_response( $app, $app->current_exception );
+    };
+
+C<on_hook_exception> runs for a failure in an application hook such as
+C<before>, while the request is still available. C<on_route_exception> runs
+for a failure in a route, including one in a template or serializer hook
+the route ran. C<status> and C<message> are methods of C<MyApp::Throwable>,
+not of Dancer2. Any other exception falls through to Dancer2's usual
+handling.
+
+If an C<on_route_exception> handler dies, C<on_hook_exception> runs for that
+error, and C<current_exception> there is what the handler died with. Within
+an C<on_route_exception> handler, C<current_exception> is the route's
+exception again after any failure the handler catches itself, such as one
+from a hook it runs inside an C<eval>.
 
 =method redirect($destination, $status)
 

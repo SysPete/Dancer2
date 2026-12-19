@@ -2259,8 +2259,11 @@ error hook can log what happened, show a helpful message, or gently guide
 the guest to the right exit.
 
     hook on_route_exception => sub {
-        my ($error) = @_;
+        my ($app, $error) = @_;
         warning "Picasso McGlitterpants spilled glitter on the server: $error";
+
+        # the exact thing the route died with, such as an exception object
+        my $exception = $app->current_exception;
     };
 
 Or you can catch a general error and provide your own response:
@@ -2318,6 +2321,14 @@ in the event of an exception in a hook:
     };
 
 =back
+
+While either C<on_hook_exception> or C<on_route_exception> runs,
+C<< $app->current_exception >> returns exactly what was thrown, which is
+the same reference when it was an object. The error string these hooks
+receive is not always that: for an exception thrown in a hook registered with
+C<hook> it starts with C<Hook error:> or C<Exception caught in>, so
+C<current_exception> is the way to reach an exception object thrown from a
+hook. At any other time it returns C<undef>.
 
 Think of error hooks as the ever-present Danceyland helpers: they
 make sure that when a mishap occurs, guests are cared for and can

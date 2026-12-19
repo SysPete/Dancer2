@@ -18,7 +18,11 @@
       parameter names or values. (Peter Mottram)
 
     [ ENHANCEMENTS ]
-    * None
+    * Add $app->current_exception, which returns exactly what was thrown
+      while on_hook_exception or on_route_exception runs, including
+      exception objects thrown in hooks, which the hook's error string
+      loses. The arguments those hooks receive are unchanged.
+      (Peter Mottram)
 
     [ DOCUMENTATION ]
     * None

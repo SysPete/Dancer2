@@ -75,16 +75,16 @@ my $touchy = My::Touchy->new;
     };
 }
 
-my $test       = Plack::Test->create( App::CurrentException->to_app );
+my $test = Plack::Test->create( App::CurrentException->to_app );
 
-sub request_ok {
+sub do_request {
     my ($path) = @_;
     %seen = ();
     return $test->request( GET $path );
 }
 
 subtest 'an object died in a before hook reaches on_hook_exception' => sub {
-    request_ok('/before/object');
+    do_request('/before/object');
     ok ref $seen{hook_current}, 'it is a reference';
     is refaddr( $seen{hook_current} ), refaddr($obj),
       'current_exception is the same object';
@@ -125,7 +125,7 @@ subtest 'a hook put in place with replace_hook' => sub {
 };
 
 subtest 'an engine hook run from an app hook' => sub {
-    my $res = request_ok('/before/template');
+    my $res = do_request('/before/template');
     is $res->code, 500, 'the request fails with a 500';
     ok ref $seen{hook_current}, 'it is a reference';
     is refaddr( $seen{hook_current} ), refaddr($obj),
@@ -133,7 +133,7 @@ subtest 'an engine hook run from an app hook' => sub {
 };
 
 subtest 'current_exception outside the exception hooks' => sub {
-    request_ok('/route/dies');
+    do_request('/route/dies');
     ok exists $seen{before_current}, 'the before hook ran';
     ok exists $seen{route_current},  'the route ran';
     is $seen{before_current}, undef, 'undef in a before hook';
@@ -141,7 +141,7 @@ subtest 'current_exception outside the exception hooks' => sub {
 };
 
 subtest 'resolving never stringifies an object' => sub {
-    my $res = request_ok('/before/touchy');
+    my $res = do_request('/before/touchy');
     is $res->code, 500, 'the request still ends in the usual 500';
     is refaddr( $seen{hook_current} ), refaddr($touchy),
       'current_exception is that object';
@@ -207,8 +207,9 @@ my ( %thrown, $own, $inner, @made, $last_thrown );
     hook 'plugin.currentexceptionboom.boom' => sub { die $thrown{plugin} };
 
     hook on_hook_exception => sub {
-        my ($app) = @_;
-        $seen{hook_current} = $app->current_exception;
+        my ( $app, $error, $position ) = @_;
+        $seen{hook_current}  = $app->current_exception;
+        $seen{hook_position} = $position;
         $app->halt if $app->request->path eq '/halt-hook';
     };
 
@@ -223,6 +224,7 @@ my ( %thrown, $own, $inner, @made, $last_thrown );
             $seen{nested_after} = $app->current_exception;
         }
         $app->halt if $path eq '/halt-route';
+        die $thrown{handler} if $path eq '/handler-dies';
     };
 
     get '/before'   => sub {'route ran'};
@@ -239,6 +241,7 @@ my ( %thrown, $own, $inner, @made, $last_thrown );
         app->response_internal_error($@);
     };
     get '/nested'   => sub { die $thrown{route} };
+    get '/handler-dies' => sub { die $thrown{route} };
     get '/halt-route' => sub { die My::Counted->new };
     get '/halt-hook'  => sub {'route ran'};
     get '/after'    => sub {'route ran'};
@@ -323,6 +326,16 @@ subtest 'nested exception hooks' => sub {
     is_same( $seen{nested_after}, $obj, 'on_route_exception afterwards' );
 };
 
+subtest 'an on_route_exception handler that dies' => sub {
+    my $handler = My::Exception->new( message => 'handler' );
+    my $res = route_ok( '/handler-dies', route => $obj, handler => $handler );
+    is $res->code, 500, 'a 500 response';
+    is_same( $seen{route_current}, $obj, 'on_route_exception' );
+    is $seen{hook_position}, 'core.app.route_exception',
+      'on_hook_exception runs for the handler';
+    is_same( $seen{hook_current}, $handler, 'on_hook_exception' );
+};
+
 subtest 'halting leaves nothing behind' => sub {
     for my $path ( '/halt-route', '/halt-hook' ) {
         $My::Counted::destroyed = 0;
@@ -350,6 +363,49 @@ subtest 'an unread hook error is freed by the end of the request' => sub {
     %seen = ();
     is $res->content, 'carried on', 'the route carried on';
     is $My::Counted::destroyed, 1, 'the object is freed';
+};
+
+subtest 'exception hooks with signatures keep working' => sub {
+    plan skip_all => 'subroutine signatures need Perl 5.20' if $] < 5.020;
+
+    # A string eval, so that Perl 5.14 never parses the signatures.
+    my $app = eval <<'END_APP' or die $@;
+        package App::Signatures;
+        use Dancer2;
+        use feature 'signatures';
+        no warnings 'experimental::signatures';
+
+        set logger => 'capture';
+
+        our @route_args;
+        hook on_route_exception => sub ( $app, $error ) {
+            @route_args = ( $app, $error );
+            $app->response->status(418);
+            $app->halt('teapot');
+        };
+
+        hook on_hook_exception => sub ( $app, $error, $position ) {
+            $app->response->status(418);
+            $app->response->halt;
+        };
+
+        hook before => sub { die 'before' if request->path eq '/before' };
+
+        get '/route'  => sub { die 'route' };
+        get '/before' => sub {'route ran'};
+
+        __PACKAGE__->to_app;
+END_APP
+
+    my $signature_test = Plack::Test->create($app);
+    my $res = $signature_test->request( GET '/route' );
+    is $res->code, 418, 'the handler can halt with its own response';
+    is scalar @App::Signatures::route_args, 2,
+      'a route error reaches a hook with ($app, $error)';
+    like $App::Signatures::route_args[1], qr/\Aroute at /,
+      'the hook was given the error';
+    is $signature_test->request( GET '/before' )->code, 418,
+      'a before hook error reaches a hook with ($app, $error, $position)';
 };
 
 done_testing;

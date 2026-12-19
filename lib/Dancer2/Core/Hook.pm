@@ -34,9 +34,9 @@ has code => (
             if ($@) {
                 my $raw = $@;
 
-                # Same text croak would give. The record lets on_hook_exception
-                # get the original object back, and a nested hook's original
-                # passes through.
+                # Same text croak would give. The record lets
+                # on_hook_exception and on_route_exception get the original
+                # object back, and a nested hook's original passes through.
                 my $message = Carp::shortmess("Hook error: $raw");
                 _record_exception( $message, _resolve_exception($raw) );
                 die $message;
@@ -48,7 +48,9 @@ has code => (
 
 # The last message this class built from a thrown value, and that value.
 # Dying with a string is the only way to hand the message up the stack, so
-# the caller that catches it asks for the original by message.
+# the caller that catches it asks for the original by message. A hook
+# failure caught outside any request keeps its record until the next
+# cleanup or lookup.
 my ( $recorded_message, $recorded_original );
 
 sub _record_exception {
