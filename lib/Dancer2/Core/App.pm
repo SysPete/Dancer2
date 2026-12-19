@@ -179,6 +179,11 @@ has _compiled_hooks => (
     init_arg => undef,
 );
 
+# The exception on_hook_exception is being run for; undef at any other time.
+our $CURRENT_EXCEPTION;
+
+sub current_exception { $CURRENT_EXCEPTION }
+
 has '+local_triggers' => (
     default => sub {
         my $self     = shift;
@@ -1353,13 +1358,17 @@ sub compile_hooks {
 
                 eval  { $EVAL_SHIM->($hook,@_); 1; }
                 or do {
-                    my $err = $@ || "Zombie Error";
+                    my $raw = $@;
+                    my $err = $raw || "Zombie Error";
+                    my $exception = Dancer2::Core::Hook::_resolve_exception($raw);
                     my $is_hook_exception = $position eq 'core.app.hook_exception';
                     # Don't execute the hook_exception hook if the exception
                     # has been generated from a hook exception handler itself,
                     # thus preventing potentially recursive code.
-                    $app->execute_hook( 'core.app.hook_exception', $app, $err, $position )
-                        unless $is_hook_exception;
+                    unless ($is_hook_exception) {
+                        local $CURRENT_EXCEPTION = $exception;
+                        $app->execute_hook( 'core.app.hook_exception', $app, $err, $position );
+                    }
                     my $is_halted = $app->response->is_halted; # Capture before cleanup
                     # We can't cleanup if we're in the hook for a hook
                     # exception, as this would clear the custom response that
@@ -1380,7 +1389,9 @@ sub compile_hooks {
                     return if $is_halted;
                     # Default behavior if nothing else defined
                     $app->log('error', "Exception caught in '$position' filter: $err");
-                    croak "Exception caught in '$position' filter: $err";
+                    my $message = Carp::shortmess("Exception caught in '$position' filter: $err");
+                    Dancer2::Core::Hook::_record_exception( $message, $exception );
+                    die $message;
                 };
             };
 

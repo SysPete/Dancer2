@@ -31,11 +31,49 @@ has code => (
         my ($hook) = @_;
         set_subname subname($hook) => sub {
             my $res = eval { $hook->(@_) };
-            croak "Hook error: $@" if $@;
+            if ($@) {
+                my $raw = $@;
+
+                # Same text croak would give. The record lets on_hook_exception
+                # get the original object back, and a nested hook's original
+                # passes through.
+                my $message = Carp::shortmess("Hook error: $raw");
+                _record_exception( $message, _resolve_exception($raw) );
+                die $message;
+            }
             return $res;
         };
     },
 );
+
+# The last message this class built from a thrown value, and that value.
+# Dying with a string is the only way to hand the message up the stack, so
+# the caller that catches it asks for the original by message.
+my ( $recorded_message, $recorded_original );
+
+sub _record_exception {
+    my ( $message, $original ) = @_;
+    ( $recorded_message, $recorded_original ) = ( $message, $original );
+    return;
+}
+
+# Never compare a reference: its overloaded eq may die or lie.
+sub _resolve_exception {
+    my ($raw) = @_;
+    my $value = $raw;
+    $value = $recorded_original
+      if defined $recorded_message
+      && !ref $raw
+      && defined $raw
+      && $raw eq $recorded_message;
+    _clear_exception();
+    return $value;
+}
+
+sub _clear_exception {
+    ( $recorded_message, $recorded_original ) = ();
+    return;
+}
 
 1;
 
