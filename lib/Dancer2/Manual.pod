@@ -2328,7 +2328,9 @@ the same reference when it was an object. The error string these hooks
 receive is not always that: for an exception thrown in a hook registered with
 C<hook> it starts with C<Hook error:> or C<Exception caught in>, so
 C<current_exception> is the way to reach an exception object thrown from a
-hook. At any other time it returns C<undef>.
+hook. At any other time it returns C<undef>. See
+L<Dancer2::Core::App/current_exception> for the cases where it cannot
+return the original.
 
 Think of error hooks as the ever-present Danceyland helpers: they
 make sure that when a mishap occurs, guests are cared for and can

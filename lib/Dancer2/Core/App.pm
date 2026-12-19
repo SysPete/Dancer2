@@ -973,6 +973,9 @@ sub settings {
 
 sub cleanup {
     my $self = shift;
+    # A hook failure nobody resolved would keep its exception object alive
+    # for as long as something still holds the request.
+    Dancer2::Core::Hook::_clear_exception( $self->request );
     $self->clear_request;
     $self->clear_response;
     $self->clear_session;
@@ -982,8 +985,6 @@ sub cleanup {
         $engine->clear_session;
         $engine->clear_request;
     }
-    # A hook failure nobody resolved would keep its exception object alive
-    Dancer2::Core::Hook::_clear_exception();
 }
 
 sub _validate_engine {
@@ -1621,7 +1622,6 @@ sub to_app {
             1;
         } or do {
             my $err = $@ || "Zombie Error";
-            Dancer2::Core::Hook::_clear_exception();
             return [
                 500,
                 [ 'Content-Type' => 'text/plain' ],
@@ -1854,6 +1854,12 @@ sub build_request {
 sub _dispatch_route {
     my ( $self, $route ) = @_;
 
+    # response_internal_error looks up what a failing hook recorded by the
+    # request in flight. A before hook failure has already cleared
+    # $self->request by the time it is caught here, so hold the request for
+    # the lookup. Hooks and routes set this themselves, so none of them
+    # sees a different value.
+    local $Dancer2::Core::Route::REQUEST = $self->request;
     local $@;
     eval {
         $EVAL_SHIM->(sub {
@@ -2144,6 +2150,14 @@ own attributes. This matters because the C<$error> argument of the hooks is
 not always the original: for an exception thrown in a hook registered with
 C<hook> it is a string beginning C<Hook error:> or C<Exception caught in>.
 C<current_exception> is the original.
+
+All of this holds while Dancer2 itself runs these hooks for a failure. A
+hook fired with C<execute_hook>, such as by a plugin, sees C<undef>, or
+the exception of the exception hook it was fired from. A hook that fails
+while no request is being handled, such as in an event loop callback the
+application set up itself, gives the C<Hook error:> message rather than
+the original: with no request to keep it with, keeping the original would
+leave it alive with nothing to free it.
 
 For example, an application whose exception class C<MyApp::Throwable>
 carries an HTTP status can answer with that status from both hooks.

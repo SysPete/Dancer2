@@ -203,7 +203,7 @@ my ( %thrown, $own, $inner, @made, $last_thrown, $saved );
             push @made, Scalar::Util::refaddr($last_thrown);
             die $last_thrown;
         }
-        die My::Counted->new if $path eq '/unread';
+        die My::Counted->new if $path eq '/unread' || $path eq '/delayed';
     };
 
     hook 'plugin.currentexceptionboom.boom' => sub { die $thrown{plugin} };
@@ -261,6 +261,13 @@ my ( %thrown, $own, $inner, @made, $last_thrown, $saved );
         eval { template 'index' };
         $saved = $@;
         'carried on';
+    };
+    get '/delayed'  => sub {
+        delayed {
+            eval { template 'index' };
+            content 'carried on';
+            done;
+        };
     };
 }
 
@@ -406,6 +413,37 @@ subtest 'an unread hook error is freed by the end of the request' => sub {
     like $saved, qr/\AHook error: /, 'the route kept the hook\'s message';
     route_ok('/rethrow');
     is $seen{route_current}, $saved, 'the next request gets the string';
+};
+
+# A delayed response runs its callback after dispatch has cleaned up, so
+# nothing in dispatch is left to clear what a failing hook recorded there.
+subtest 'a hook error in a delayed response is freed by its end' => sub {
+    $My::Counted::destroyed = 0;
+    my $res = route_ok('/delayed');
+    %seen = ();
+    is $res->content, 'carried on', 'the callback carried on';
+    is $My::Counted::destroyed, 1, 'the object is freed';
+};
+
+{
+    package App::NoRequest;
+    use Dancer2;
+    set logger => 'capture';
+
+    hook before => sub { die $obj };
+    hook on_hook_exception => sub {
+        $seen{hook_current} = $_[0]->current_exception;
+    };
+}
+
+# With no request to keep it with, the original is not kept at all.
+subtest 'a hook that fails while no request is being handled' => sub {
+    App::NoRequest->to_app;
+    my $app = App::NoRequest->dancer_app;
+    %seen = ();
+    eval { $app->execute_hook( 'core.app.before_request', $app ); 1 };
+    ok !$app->has_request, 'no request is being handled';
+    like $seen{hook_current}, qr/\AHook error: /, 'the message';
 };
 
 subtest 'exception hooks with signatures keep working' => sub {
