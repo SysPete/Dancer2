@@ -147,4 +147,209 @@ subtest 'resolving never stringifies an object' => sub {
       'current_exception is that object';
 };
 
+
+{
+    package My::Counted;
+    our $destroyed = 0;
+    sub new { bless {}, shift }
+    sub DESTROY { $destroyed++ }
+}
+
+BEGIN {
+    package Dancer2::Plugin::CurrentExceptionBoom;
+    use Dancer2::Plugin;
+    plugin_hooks 'boom';
+    plugin_keywords 'boom_now';
+    sub boom_now { $_[0]->execute_plugin_hook('boom') }
+}
+
+# Objects the route app's hooks and routes throw, by name.
+my ( %thrown, $own, $inner, @made, $last_thrown );
+
+{
+    package App::Route;
+    use Dancer2;
+    use Dancer2::Plugin::CurrentExceptionBoom;
+
+    set logger => 'capture';
+    set views  => File::Spec->catdir(
+        File::Basename::dirname( File::Spec->rel2abs(__FILE__) ), 'views' );
+
+    hook before => sub {
+        $seen{before_current} = app->current_exception;
+        my $path = request->path;
+        die $thrown{before} if $path eq '/before';
+        die My::Counted->new if $path eq '/halt-hook';
+    };
+
+    hook after => sub {
+        my $path = request->path;
+        die $inner if $path eq '/nested';
+        die My::Counted->new if $path eq '/after';
+    };
+
+    hook before_file_render => sub { die $thrown{file} if $thrown{file} };
+
+    hook before_template_render => sub {
+        my $path = request->path;
+        die $thrown{engine}
+          if $path eq '/engine'
+          || $path eq '/caught-own'
+          || $path eq '/direct-wrapper';
+        if ( $path eq '/repeated' ) {
+            $last_thrown = My::Exception->new( message => 'same' );
+            push @made, Scalar::Util::refaddr($last_thrown);
+            die $last_thrown;
+        }
+        die My::Counted->new if $path eq '/unread';
+    };
+
+    hook 'plugin.currentexceptionboom.boom' => sub { die $thrown{plugin} };
+
+    hook on_hook_exception => sub {
+        my ($app) = @_;
+        $seen{hook_current} = $app->current_exception;
+        $app->halt if $app->request->path eq '/halt-hook';
+    };
+
+    hook on_route_exception => sub {
+        my ( $app, $error ) = @_;
+        $seen{route_current} = $app->current_exception;
+        $seen{error}         = $error;
+        my $path = $app->has_request ? $app->request->path : '';
+        if ( $path eq '/nested' ) {
+            eval { $app->execute_hook( 'core.app.after_request', $app->response ) };
+            $seen{nested_inner} = $seen{hook_current};
+            $seen{nested_after} = $app->current_exception;
+        }
+        $app->halt if $path eq '/halt-route';
+    };
+
+    get '/before'   => sub {'route ran'};
+    get '/object'   => sub { die $thrown{route} };
+    get '/false'    => sub { die $thrown{route} };
+    get '/file'     => sub { send_file \'body', content_type => 'text/plain' };
+    get '/engine'   => sub { template 'index' };
+    get '/plugin'   => sub { boom_now() };
+    get '/caught-own' => sub { eval { template 'index' }; die $own };
+    get '/repeated' => sub { eval { template 'index' }; template 'index' };
+    get '/direct'   => sub { app->response_internal_error('a plain string') };
+    get '/direct-wrapper' => sub {
+        eval { template 'index' };
+        app->response_internal_error($@);
+    };
+    get '/nested'   => sub { die $thrown{route} };
+    get '/halt-route' => sub { die My::Counted->new };
+    get '/halt-hook'  => sub {'route ran'};
+    get '/after'    => sub {'route ran'};
+    get '/route-error' => sub { die $thrown{route} };
+    get '/unread'   => sub { eval { template 'index' }; 'carried on' };
+}
+
+my $rtest = Plack::Test->create( App::Route->to_app );
+sub route_ok {
+    my ( $path, %set ) = @_;
+    %seen   = ();
+    %thrown = %set;
+    return $rtest->request( GET $path );
+}
+
+sub is_same {
+    my ( $got, $want, $name ) = @_;
+    ok ref $got, "$name: it is a reference";
+    is refaddr($got), refaddr($want), "$name: the same object";
+}
+
+subtest 'an object died in a route' => sub {
+    route_ok( '/object', route => $obj );
+    is_same( $seen{route_current}, $obj, 'current_exception' );
+};
+
+subtest 'a false exception died in a route' => sub {
+    route_ok( '/false', route => $false );
+    is_same( $seen{route_current}, $false, 'current_exception' );
+    is $seen{error}, 'Zombie Error', 'the error argument is unchanged';
+};
+
+subtest 'a before hook error not halted by on_hook_exception' => sub {
+    route_ok( '/before', before => $obj );
+    is_same( $seen{route_current}, $obj, 'on_route_exception' );
+};
+
+subtest 'a file render hook that dies in a route' => sub {
+    route_ok( '/file', file => $obj );
+    is_same( $seen{route_current}, $obj, 'on_route_exception' );
+};
+
+subtest 'an engine hook that dies in a route' => sub {
+    route_ok( '/engine', engine => $obj );
+    is_same( $seen{route_current}, $obj, 'on_route_exception' );
+};
+
+subtest 'a plugin hook that dies in a route' => sub {
+    route_ok( '/plugin', plugin => $obj );
+    is_same( $seen{route_current}, $obj, 'on_route_exception' );
+};
+
+subtest 'a route that caught a hook error and threw its own' => sub {
+    $own = My::Exception->new( message => 'own' );
+    route_ok( '/caught-own', engine => $obj );
+    is_same( $seen{route_current}, $own, 'the route\'s own object' );
+};
+
+subtest 'a repeated identical hook failure gives the latest object' => sub {
+    @made = ();
+    route_ok('/repeated');
+    is scalar(@made), 2, 'the hook died twice';
+    isnt $made[0], $made[1], 'with two different objects';
+    is_same( $seen{route_current}, $last_thrown, 'the second object' );
+};
+
+subtest 'a direct call with a plain string gives that string' => sub {
+    route_ok('/direct');
+    is $seen{route_current}, 'a plain string', 'the string it was given';
+};
+
+subtest 'a direct call resolves a wrapper message' => sub {
+    route_ok( '/direct-wrapper', engine => $obj );
+    is_same( $seen{route_current}, $obj, 'the hook\'s object' );
+};
+
+subtest 'nested exception hooks' => sub {
+    $inner = My::Exception->new( message => 'inner' );
+    my $res = route_ok( '/nested', route => $obj );
+    is $res->code, 500, 'a 500 response';
+    is_same( $seen{nested_inner}, $inner, 'on_hook_exception' );
+    is_same( $seen{nested_after}, $obj, 'on_route_exception afterwards' );
+};
+
+subtest 'halting leaves nothing behind' => sub {
+    for my $path ( '/halt-route', '/halt-hook' ) {
+        $My::Counted::destroyed = 0;
+        route_ok($path);
+        %seen = ();    # the handlers stored the object
+        is $My::Counted::destroyed, 1, "$path: the exception is freed";
+        route_ok('/object', route => $obj);
+        is $seen{before_current}, undef,
+          "$path: the next request starts with nothing";
+    }
+};
+
+subtest 'an unhandled after hook error leaves nothing for the next request' => sub {
+    $My::Counted::destroyed = 0;
+    route_ok('/after');
+    %seen = ();    # the handlers stored the object
+    is $My::Counted::destroyed, 1, 'the after hook\'s object is freed';
+    route_ok( '/route-error', route => $obj );
+    is_same( $seen{route_current}, $obj, 'the route\'s own object' );
+};
+
+subtest 'an unread hook error is freed by the end of the request' => sub {
+    $My::Counted::destroyed = 0;
+    my $res = route_ok('/unread');
+    %seen = ();
+    is $res->content, 'carried on', 'the route carried on';
+    is $My::Counted::destroyed, 1, 'the object is freed';
+};
+
 done_testing;

@@ -979,6 +979,8 @@ sub cleanup {
         $engine->clear_session;
         $engine->clear_request;
     }
+    # A hook failure nobody resolved would keep its exception object alive
+    Dancer2::Core::Hook::_clear_exception();
 }
 
 sub _validate_engine {
@@ -1613,6 +1615,7 @@ sub to_app {
             1;
         } or do {
             my $err = $@ || "Zombie Error";
+            Dancer2::Core::Hook::_clear_exception();
             return [
                 500,
                 [ 'Content-Type' => 'text/plain' ],
@@ -1852,8 +1855,9 @@ sub _dispatch_route {
         });
         1;
     } or do {
-        my $err = $@ || "Zombie Error";
-        return $self->response_internal_error($err);
+        my $raw = $@;
+        my $err = $raw || "Zombie Error";
+        return $self->response_internal_error( $err, $raw );
     };
     my $response = $self->response;
 
@@ -1865,8 +1869,9 @@ sub _dispatch_route {
         $EVAL_SHIM->(sub{ $response = $route->execute($self) });
         1;
     } or do {
-        my $err = $@ || "Zombie Error";
-        return $self->response_internal_error($err);
+        my $raw = $@;
+        my $err = $raw || "Zombie Error";
+        return $self->response_internal_error( $err, $raw );
     };
 
     return $response;
@@ -1894,7 +1899,13 @@ sub _prep_response {
 sub response_internal_error {
     my ( $self, $error ) = @_;
 
-    $self->execute_hook( 'core.app.route_exception', $self, $error );
+    # $_[2] is the raw $@, which may be false where $error is not. Callers
+    # that pass only $error (such as an around modifier) get it resolved.
+    my $exception = Dancer2::Core::Hook::_resolve_exception( @_ > 2 ? $_[2] : $error );
+    {
+        local $CURRENT_EXCEPTION = $exception;
+        $self->execute_hook( 'core.app.route_exception', $self, $error );
+    }
     $self->log( error => "Route exception: $error" );
 
     local $Dancer2::Core::Route::REQUEST  = $self->request;
